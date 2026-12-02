@@ -101,6 +101,57 @@ class ExecutionApiTest {
     }
 
     @Test
+    void schedulerPersistsProgressAndRunsDependenciesFirst() throws Exception {
+        Pipeline ordered = service.createPipeline(new PipelineInput("Ordered", null, List.of(
+                new TaskSpec("test", "Test", List.of("build"), 0.5, false),
+                new TaskSpec("build", "Build", List.of(), 1.0, false))));
+        Execution run = service.queueExecution(ordered.id());
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository);
+        long start = run.queuedAt;
+
+        scheduler.advance(start);
+        scheduler.advance(start + 500);
+        mvc.perform(get("/api/executions/{id}", run.id))
+                .andExpect(jsonPath("$.status").value("RUNNING"))
+                .andExpect(jsonPath("$.tasks[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.tasks[1].status").value("RUNNING"));
+
+        scheduler.advance(start + 1000);
+        scheduler.advance(start + 1100);
+        scheduler.advance(start + 1600);
+        mvc.perform(get("/api/executions/{id}", run.id))
+                .andExpect(jsonPath("$.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.endedAt").value(start + 1600))
+                .andExpect(jsonPath("$.tasks[0].startedAt").value(start + 1100))
+                .andExpect(jsonPath("$.tasks[0].durationMs").value(500.0))
+                .andExpect(jsonPath("$.tasks[1].endedAt").value(start + 1000));
+        assertTrue(repository.active().isEmpty());
+    }
+
+    @Test
+    void schedulerSkipsTransitiveDependentsAndFinishesIndependentWork() {
+        Pipeline branching = service.createPipeline(new PipelineInput("Branching", null, List.of(
+                new TaskSpec("last", "Last", List.of("middle"), 0.0, false),
+                new TaskSpec("middle", "Middle", List.of("first"), 0.0, false),
+                new TaskSpec("first", "First", List.of(), 0.0, true),
+                new TaskSpec("independent", "Independent", List.of(), 0.0, false))));
+        Execution run = service.queueExecution(branching.id());
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository);
+        long start = run.queuedAt;
+        scheduler.advance(start);
+        scheduler.advance(start + 100);
+        scheduler.advance(start + 200);
+        scheduler.advance(start + 300);
+
+        Execution saved = repository.execution(run.id).orElseThrow();
+        assertEquals(Status.FAILED, saved.status);
+        assertEquals(List.of(Status.SKIPPED, Status.SKIPPED, Status.FAILED, Status.SUCCEEDED),
+                saved.tasks.stream().map(task -> task.status).toList());
+        assertEquals("Simulated task failure", saved.tasks.get(2).error);
+        assertNull(saved.tasks.getFirst().startedAt);
+    }
+
+    @Test
     void unknownResourcesReturn404WithoutCreatingRuns() throws Exception {
         mvc.perform(post("/api/pipelines/missing/executions"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.detail").value("Pipeline not found: missing"));

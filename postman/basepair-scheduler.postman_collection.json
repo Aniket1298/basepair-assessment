@@ -1,0 +1,184 @@
+{
+  "info": {
+    "name": "Basepair - Scheduler",
+    "description": "Run in order in the local collection runner with scheduling enabled. Set a 150 ms request delay for polling. Each run creates two demo pipelines and executions.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:18081"
+    }
+  ],
+  "item": [
+    {
+      "name": "Success - Create pipeline",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/pipelines",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Scheduler Postman - Success\",\n  \"tasks\": [\n    {\n      \"id\": \"test\",\n      \"name\": \"test\",\n      \"deps\": [\n        \"build\"\n      ],\n      \"fail\": false,\n      \"duration\": 0.25\n    },\n    {\n      \"id\": \"build\",\n      \"name\": \"build\",\n      \"deps\": [],\n      \"fail\": false,\n      \"duration\": 0.25\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "pm.collectionVariables.set(\"pipelineId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Success - Queue execution",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "const r = pm.response.json();",
+              "pm.test(\"Run starts queued with pending tasks\", () => { pm.expect(r.status).to.eql(\"QUEUED\"); pm.expect(r.tasks.every(t => t.status === \"PENDING\")).to.eql(true); });",
+              "pm.collectionVariables.set(\"runId\", r.id);",
+              "pm.collectionVariables.set(\"deadline\", String(Date.now() + 12000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Success - Poll execution",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/executions/{{runId}}",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const r = pm.response.json();",
+              "if ([\"QUEUED\",\"RUNNING\"].includes(r.status) && Date.now() < Number(pm.collectionVariables.get(\"deadline\"))) {",
+              "  pm.execution.setNextRequest(\"Success - Poll execution\");",
+              "} else {",
+              "  pm.test(\"Run reaches SUCCEEDED\", () => pm.expect(r.status).to.eql(\"SUCCEEDED\"));",
+              "  pm.test(\"Both tasks succeeded in dependency order\", () => { pm.expect(r.tasks.map(t => t.status)).to.eql([\"SUCCEEDED\",\"SUCCEEDED\"]); pm.expect(r.tasks[0].startedAt).to.be.at.least(r.tasks[1].endedAt); });",
+              "  pm.test(\"Task timings and run timestamps are saved\", () => { for (const task of r.tasks) { pm.expect(task.durationMs).to.be.at.least(250); pm.expect(task.durationMs).to.eql(task.endedAt - task.startedAt); } pm.expect(r.startedAt).to.eql(r.tasks[1].startedAt); pm.expect(r.endedAt).to.eql(r.tasks[0].endedAt); });",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Failure - Create pipeline",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/pipelines",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Scheduler Postman - Failure\",\n  \"tasks\": [\n    {\n      \"id\": \"last\",\n      \"name\": \"last\",\n      \"deps\": [\n        \"middle\"\n      ],\n      \"fail\": false,\n      \"duration\": 0.25\n    },\n    {\n      \"id\": \"middle\",\n      \"name\": \"middle\",\n      \"deps\": [\n        \"first\"\n      ],\n      \"fail\": false,\n      \"duration\": 0.25\n    },\n    {\n      \"id\": \"first\",\n      \"name\": \"first\",\n      \"deps\": [],\n      \"fail\": true,\n      \"duration\": 0.25\n    },\n    {\n      \"id\": \"independent\",\n      \"name\": \"independent\",\n      \"deps\": [],\n      \"fail\": false,\n      \"duration\": 0.25\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "pm.collectionVariables.set(\"pipelineId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Failure - Queue execution",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "const r = pm.response.json();",
+              "pm.test(\"Run starts queued with pending tasks\", () => { pm.expect(r.status).to.eql(\"QUEUED\"); pm.expect(r.tasks.every(t => t.status === \"PENDING\")).to.eql(true); });",
+              "pm.collectionVariables.set(\"runId\", r.id);",
+              "pm.collectionVariables.set(\"deadline\", String(Date.now() + 12000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Failure - Poll execution",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/executions/{{runId}}",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const r = pm.response.json();",
+              "if ([\"QUEUED\",\"RUNNING\"].includes(r.status) && Date.now() < Number(pm.collectionVariables.get(\"deadline\"))) {",
+              "  pm.execution.setNextRequest(\"Failure - Poll execution\");",
+              "} else {",
+              "  pm.test(\"Run reaches FAILED\", () => pm.expect(r.status).to.eql(\"FAILED\"));",
+              "  pm.test(\"Failed task records its error and timing\", () => { pm.expect(r.tasks[2].status).to.eql(\"FAILED\"); pm.expect(r.tasks[2].error).to.include(\"Simulated task failure\"); pm.expect(r.tasks[2].durationMs).to.be.at.least(250); });",
+              "  pm.test(\"Direct and transitive dependents were skipped\", () => { for (const task of r.tasks.slice(0,2)) { pm.expect(task.status).to.eql(\"SKIPPED\"); pm.expect(task.startedAt).to.eql(null); pm.expect(task.error).to.include(\"Dependency did not succeed\"); } });",
+              "  pm.test(\"Independent task still succeeded\", () => pm.expect(r.tasks[3].status).to.eql(\"SUCCEEDED\"));",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
