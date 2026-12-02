@@ -1,10 +1,13 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { latestExecution, listPipelines } from './api.js'
+import PipelineForm from './PipelineForm.vue'
 
 const pipelines = ref([])
 const loading = ref(true)
 const loadFailed = ref(false)
+const showForm = ref(false)
+let latestLoad = 0
 const statusLabels = {
   QUEUED: 'Queued',
   RUNNING: 'Running',
@@ -14,11 +17,13 @@ const statusLabels = {
 }
 
 async function loadPipelines() {
+  const load = ++latestLoad
   loading.value = true
   loadFailed.value = false
   try {
     const definitions = await listPipelines()
     const runs = await Promise.allSettled(definitions.map(({ id }) => latestExecution(id)))
+    if (load !== latestLoad) return
     pipelines.value = definitions.map((pipeline, index) => ({
       ...pipeline,
       status: runs[index].status === 'fulfilled'
@@ -26,10 +31,15 @@ async function loadPipelines() {
         : 'UNAVAILABLE',
     }))
   } catch {
-    loadFailed.value = true
+    if (load === latestLoad) loadFailed.value = true
   } finally {
-    loading.value = false
+    if (load === latestLoad) loading.value = false
   }
+}
+
+function pipelineCreated() {
+  showForm.value = false
+  loadPipelines()
 }
 
 onMounted(loadPipelines)
@@ -45,9 +55,13 @@ onMounted(loadPipelines)
         <h1>Pipelines</h1>
         <p>See the latest execution status for each pipeline.</p>
       </div>
-      <button type="button" :disabled="loading" @click="loadPipelines">Refresh</button>
+      <div class="heading-actions">
+        <button v-if="!showForm" type="button" @click="showForm = true">Create pipeline</button>
+        <button type="button" :disabled="loading" @click="loadPipelines">Refresh</button>
+      </div>
     </div>
 
+    <PipelineForm v-if="showForm" @created="pipelineCreated" @cancel="showForm = false" />
     <p v-if="loading" class="panel" role="status">Loading pipelines…</p>
     <p v-else-if="loadFailed" class="panel" role="alert">
       Couldn’t load pipelines. Check that the backend is running, then select Refresh.
@@ -80,6 +94,7 @@ body { margin: 0; }
 .brand { font-size: 1.125rem; font-weight: 700; }
 .workspace { max-width: 58rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
 .heading, .pipeline { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.heading-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 2rem; }
 h2 { margin: 0; font-size: 1.125rem; }
 p { margin: 0.4rem 0; }
