@@ -14,7 +14,10 @@ public final class Models {
         public TaskSpec {
             if(deps!=null)deps=List.copyOf(deps);
             if(type==null)type=TaskType.DELAY; // Definitions saved before HTTP tasks remain delay tasks.
-            if(type==TaskType.HTTP){if(timeoutSeconds==null)timeoutSeconds=10;if(expectedStatus==null)expectedStatus="2xx";}
+            if(type==TaskType.HTTP){
+                if(timeoutSeconds==null)timeoutSeconds=10;
+                expectedStatus="200"; // Keep the field for stored definitions and older clients.
+            }
         }
         public TaskSpec(String id,String name,List<String> deps,Double duration,boolean fail){this(id,name,deps,duration,fail,TaskType.DELAY,null,null,null);}
     }

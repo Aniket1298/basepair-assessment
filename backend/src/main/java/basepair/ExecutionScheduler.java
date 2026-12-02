@@ -7,7 +7,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
+import java.util.HashMap;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -18,13 +20,17 @@ import static basepair.Models.*;
 public class ExecutionScheduler {
     private final WorkflowRepository repository;
     private final int concurrency;
+    private final HttpTaskRunner http;
+    private final Map<HttpTaskKey, CompletableFuture<HttpTaskRunner.Result>> requests = new HashMap<>();
 
-    public ExecutionScheduler(WorkflowRepository repository, @Value("${basepair.concurrency:3}") int concurrency) {
+    public ExecutionScheduler(WorkflowRepository repository, @Value("${basepair.concurrency:3}") int concurrency,
+                              HttpTaskRunner http) {
         if (concurrency < 1) {
             throw new IllegalArgumentException("basepair.concurrency must be at least 1");
         }
         this.repository = repository;
         this.concurrency = concurrency;
+        this.http = http;
     }
 
     @PostConstruct
@@ -79,22 +85,43 @@ public class ExecutionScheduler {
             if (task.status != Status.RUNNING) {
                 continue;
             }
+            if (task.type == TaskType.HTTP) {
+                var key = new HttpTaskKey(run.id, task.id);
+                var result = requests.computeIfAbsent(key, ignored -> http.start(task)).getNow(null);
+                if (result != null) {
+                    task.httpStatus = result.status();
+                    finish(task, now, result.durationMs(), result.error());
+                    changed = true;
+                }
+                continue;
+            }
             String error = taskError(task);
             long elapsed = Math.max(0, now - task.startedAt);
             if (error == null && elapsed < task.duration * 1000) {
                 continue;
             }
-            task.endedAt = Math.max(task.startedAt, now);
-            task.durationMs = (double) elapsed;
-            task.error = error != null ? error : task.fail ? "Simulated task failure" : null;
-            task.status = task.error == null ? Status.SUCCEEDED : Status.FAILED;
+            finish(task, now, elapsed, error != null ? error : task.fail ? "Simulated task failure" : null);
             changed = true;
         }
         if (!changed) {
             return;
         }
         persistTaskChanges(run, now);
+        for (TaskExecution task : run.tasks) {
+            if (task.type == TaskType.HTTP && task.status.terminal()) {
+                requests.remove(new HttpTaskKey(run.id, task.id));
+            }
+        }
     }
+
+    private void finish(TaskExecution task, long now, double durationMs, String error) {
+        task.endedAt = Math.max(task.startedAt, now);
+        task.durationMs = durationMs;
+        task.error = error;
+        task.status = error == null ? Status.SUCCEEDED : Status.FAILED;
+    }
+
+    private record HttpTaskKey(String executionId, String taskId) {}
 
     private void persistTaskChanges(Execution run, long now) {
         skipBlockedTasks(run);
@@ -133,9 +160,6 @@ public class ExecutionScheduler {
     }
 
     private String taskError(TaskExecution task) {
-        if (task.type == TaskType.HTTP) {
-            return "HTTP tasks are not supported yet";
-        }
         if (!Double.isFinite(task.duration) || task.duration < 0) {
             return "Delay must be a finite, non-negative number of seconds";
         }

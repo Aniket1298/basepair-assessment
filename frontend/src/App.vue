@@ -112,7 +112,7 @@ onUnmounted(() => {
 
 <template>
   <header class="topbar">
-    <span class="brand">Flowline</span>
+    <span class="brand">Workflow</span>
   </header>
   <main class="workspace">
     <div class="heading">

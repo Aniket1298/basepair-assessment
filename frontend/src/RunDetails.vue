@@ -40,7 +40,11 @@ function formatDuration(milliseconds) {
             <td>{{ formatTime(task.startedAt) }}</td>
             <td>{{ formatTime(task.endedAt) }}</td>
             <td>{{ formatDuration(task.durationMs) }}</td>
-            <td>{{ task.error || '—' }}</td>
+            <td>
+              <div v-if="task.httpStatus != null">HTTP {{ task.httpStatus }}</div>
+              <div v-if="task.error">{{ task.error }}</div>
+              <span v-if="task.httpStatus == null && !task.error">—</span>
+            </td>
           </tr>
         </tbody>
       </table>

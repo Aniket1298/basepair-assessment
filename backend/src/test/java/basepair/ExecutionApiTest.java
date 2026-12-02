@@ -1,6 +1,8 @@
 package basepair;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.net.InetSocketAddress;
 
 import static basepair.Models.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,6 +33,7 @@ class ExecutionApiTest {
     @Autowired ObjectMapper json;
     @Autowired WorkflowService service;
     @Autowired WorkflowRepository repository;
+    @Autowired HttpTaskRunner http;
     private Pipeline pipeline;
 
     @BeforeEach
@@ -106,7 +110,7 @@ class ExecutionApiTest {
                 new TaskSpec("test", "Test", List.of("build"), 0.5, false),
                 new TaskSpec("build", "Build", List.of(), 1.0, false))));
         Execution run = service.queueExecution(ordered.id());
-        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2);
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2, http);
         long start = run.queuedAt;
 
         scheduler.advance(start);
@@ -135,7 +139,7 @@ class ExecutionApiTest {
                 new TaskSpec("first", "First", List.of(), 0.0, true),
                 new TaskSpec("independent", "Independent", List.of(), 0.0, false))));
         Execution run = service.queueExecution(branching.id());
-        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2);
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2, http);
         long start = run.queuedAt;
         scheduler.advance(start);
         scheduler.advance(start + 100);
@@ -159,7 +163,7 @@ class ExecutionApiTest {
         Execution second = service.queueExecution(parallel.id());
         db.update("UPDATE executions SET queued_at=1 WHERE id=?", first.id);
         db.update("UPDATE executions SET queued_at=2 WHERE id=?", second.id);
-        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2);
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2, http);
         long start = second.queuedAt;
 
         scheduler.advance(start);
@@ -189,7 +193,7 @@ class ExecutionApiTest {
                 new TaskSpec("independent", "Independent", List.of("complete"), 0.0, false),
                 new TaskSpec("blocked", "Blocked", List.of("interrupted"), 0.0, false))));
         Execution run = service.queueExecution(branching.id());
-        ExecutionScheduler beforeRestart = new ExecutionScheduler(repository, 1);
+        ExecutionScheduler beforeRestart = new ExecutionScheduler(repository, 1, http);
         long start = run.queuedAt;
         beforeRestart.advance(start);
         beforeRestart.advance(start + 100);
@@ -197,7 +201,7 @@ class ExecutionApiTest {
                 new TaskSpec("queued", "Queued", List.of(), 0.0, false))));
         Execution queued = service.queueExecution(standalone.id());
 
-        ExecutionScheduler afterRestart = new ExecutionScheduler(repository, 2);
+        ExecutionScheduler afterRestart = new ExecutionScheduler(repository, 2, http);
         long recoveredAt = start + 1000;
         afterRestart.recoverInterruptedTasks(recoveredAt);
         afterRestart.recoverInterruptedTasks(recoveredAt + 100);
@@ -217,6 +221,55 @@ class ExecutionApiTest {
         assertEquals(Status.SUCCEEDED, finished.tasks.get(2).status);
         assertEquals(Status.SUCCEEDED, repository.execution(queued.id).orElseThrow().status);
         assertTrue(repository.active().isEmpty());
+    }
+
+    @Test
+    void httpTasksPersistResponseStatusAndSkipDependentsOnMismatch() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/health", exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.createContext("/no-content", exchange -> {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        server.start();
+        var policy = new HttpDestinationPolicy("");
+        try (var runner = new HttpTaskRunner(uri -> {
+            if (uri.getPort() != server.getAddress().getPort() || uri.getRawQuery() != null
+                    || !"127.0.0.1".equals(uri.getHost())) {
+                policy.checkUrl(uri);
+            }
+        }, SystemDefaultDnsResolver.INSTANCE)) {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/health";
+            String noContent = url.replace("/health", "/no-content");
+            Pipeline definition = service.createPipeline(new PipelineInput("HTTP checks", null, List.of(
+                    new TaskSpec("healthy", "Healthy", List.of(), null, false, TaskType.HTTP, url, 3, null),
+                    new TaskSpec("mismatch", "Mismatch", List.of(), null, false, TaskType.HTTP, noContent, 3, "2xx"),
+                    new TaskSpec("blocked-url", "Blocked URL", List.of(), null, false, TaskType.HTTP, url + "?other", 3, "2xx"),
+                    new TaskSpec("dependent", "Dependent", List.of("mismatch"), 0.0, false))));
+            Execution run = service.queueExecution(definition.id());
+            ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2, runner);
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+            Execution result;
+            do {
+                scheduler.tick();
+                result = repository.execution(run.id).orElseThrow();
+                if (result.status.terminal()) break;
+                Thread.sleep(20);
+            } while (System.nanoTime() < deadline);
+            assertEquals(Status.FAILED, result.status);
+            assertEquals(List.of(Status.SUCCEEDED, Status.FAILED, Status.FAILED, Status.SKIPPED), taskStatuses(result));
+            assertEquals(200, result.tasks.get(0).httpStatus);
+            assertTrue(result.tasks.get(0).durationMs > 0);
+            assertEquals(204, result.tasks.get(1).httpStatus);
+            assertEquals("Expected HTTP 200, received 204", result.tasks.get(1).error);
+            assertNull(result.tasks.get(2).httpStatus);
+            assertEquals("HTTP tasks require a public DNS hostname", result.tasks.get(2).error);
+        } finally {
+            server.stop(0);
+        }
     }
 
     private List<Status> taskStatuses(Execution run) {

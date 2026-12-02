@@ -36,6 +36,9 @@ public class PipelineValidator {
             }
         }
         for (TaskSpec task : input.tasks()) {
+            if (task.type() == TaskType.HTTP) {
+                HttpTaskRunner.validate(task.url(), task.timeoutSeconds());
+            }
             Set<String> dependencies = new HashSet<>();
             for (String dependency : task.deps()) {
                 if (dependency.equals(task.id())) {
