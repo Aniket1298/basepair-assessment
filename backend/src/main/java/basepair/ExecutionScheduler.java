@@ -1,10 +1,12 @@
 package basepair;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -14,9 +16,14 @@ import static basepair.Models.*;
 @ConditionalOnProperty(name = "basepair.scheduler.enabled", havingValue = "true", matchIfMissing = true)
 public class ExecutionScheduler {
     private final WorkflowRepository repository;
+    private final int concurrency;
 
-    public ExecutionScheduler(WorkflowRepository repository) {
+    public ExecutionScheduler(WorkflowRepository repository, @Value("${basepair.concurrency:3}") int concurrency) {
+        if (concurrency < 1) {
+            throw new IllegalArgumentException("basepair.concurrency must be at least 1");
+        }
         this.repository = repository;
+        this.concurrency = concurrency;
     }
 
     @Scheduled(fixedDelay = 100)
@@ -24,50 +31,77 @@ public class ExecutionScheduler {
         advance(System.currentTimeMillis());
     }
 
-    // One task at a time across the application. The delay does not block the scheduler thread.
+    // A single scheduler advances all runs in this application. Delays occupy slots without blocking threads.
     void advance(long now) {
         var active = repository.active();
-        if (active.isEmpty()) {
-            return;
+        long slots = concurrency;
+        for (Execution run : active) {
+            finishTasks(run, now);
+            slots -= run.tasks.stream().filter(task -> task.status == Status.RUNNING).count();
         }
-        Execution run = active.stream().filter(execution -> execution.status == Status.RUNNING)
-                .findFirst().orElse(active.getFirst());
+        for (Execution run : active) {
+            if (slots <= 0) {
+                break;
+            }
+            if (!run.status.terminal()) {
+                slots -= startReadyTasks(run, now, slots);
+            }
+        }
+    }
 
-        var current = run.tasks.stream().filter(task -> task.status == Status.RUNNING).findFirst();
-        if (current.isPresent()) {
-            TaskExecution task = current.get();
+    private void finishTasks(Execution run, long now) {
+        boolean changed = false;
+        for (TaskExecution task : run.tasks) {
+            if (task.status != Status.RUNNING) {
+                continue;
+            }
             String error = taskError(task);
             long elapsed = Math.max(0, now - task.startedAt);
             if (error == null && elapsed < task.duration * 1000) {
-                return;
+                continue;
             }
             task.endedAt = Math.max(task.startedAt, now);
             task.durationMs = (double) elapsed;
             task.error = error != null ? error : task.fail ? "Simulated task failure" : null;
             task.status = task.error == null ? Status.SUCCEEDED : Status.FAILED;
-            skipBlockedTasks(run);
-            if (run.tasks.stream().allMatch(t -> t.status.terminal())) {
-                run.status = run.tasks.stream().allMatch(t -> t.status == Status.SUCCEEDED)
-                        ? Status.SUCCEEDED : Status.FAILED;
-                run.endedAt = task.endedAt;
-            }
-            repository.save(run);
+            changed = true;
+        }
+        if (!changed) {
             return;
         }
+        skipBlockedTasks(run);
+        if (run.tasks.stream().allMatch(task -> task.status.terminal())) {
+            run.status = run.tasks.stream().allMatch(task -> task.status == Status.SUCCEEDED)
+                    ? Status.SUCCEEDED : Status.FAILED;
+            run.endedAt = run.tasks.stream().map(task -> task.endedAt).filter(Objects::nonNull)
+                    .max(Long::compareTo).orElse(now);
+        }
+        repository.save(run);
+    }
 
+    private int startReadyTasks(Execution run, long now, long slots) {
         Map<String, TaskExecution> tasks = tasksById(run);
-        run.tasks.stream()
+        var ready = run.tasks.stream()
                 .filter(task -> task.status == Status.PENDING)
                 .filter(task -> task.deps.stream().allMatch(id -> tasks.get(id).status == Status.SUCCEEDED))
-                .findFirst().ifPresent(task -> {
-                    run.status = Status.RUNNING;
-                    if (run.startedAt == null) {
-                        run.startedAt = now;
-                    }
-                    task.status = Status.RUNNING;
-                    task.startedAt = Math.max(run.startedAt, now);
-                    repository.save(run);
-                });
+                .limit(slots)
+                .toList();
+        if (ready.isEmpty()) {
+            return 0;
+        }
+        run.status = Status.RUNNING;
+        if (run.startedAt == null) {
+            run.startedAt = now;
+        }
+        for (TaskExecution task : ready) {
+            task.status = Status.RUNNING;
+            task.startedAt = Math.max(run.startedAt, now);
+            for (String dependency : task.deps) {
+                task.startedAt = Math.max(task.startedAt, tasks.get(dependency).endedAt);
+            }
+        }
+        repository.save(run);
+        return ready.size();
     }
 
     private String taskError(TaskExecution task) {

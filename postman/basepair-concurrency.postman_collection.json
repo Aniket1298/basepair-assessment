@@ -1,0 +1,119 @@
+{
+  "info": {
+    "name": "Basepair - Global Concurrency",
+    "description": "Use the local runner with a 200 ms request delay. Start the backend on port 18082 with TASK_CONCURRENCY=2.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:18082"
+    }
+  ],
+  "item": [
+    {
+      "name": "Create pipeline",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/pipelines",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Postman concurrency demo\",\n  \"tasks\": [\n    {\n      \"id\": \"short\",\n      \"name\": \"short\",\n      \"duration\": 1.5,\n      \"deps\": []\n    },\n    {\n      \"id\": \"long\",\n      \"name\": \"long\",\n      \"duration\": 3,\n      \"deps\": []\n    },\n    {\n      \"id\": \"extra\",\n      \"name\": \"extra\",\n      \"duration\": 0.2,\n      \"deps\": []\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "pm.collectionVariables.set(\"pipelineId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Queue first run",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.collectionVariables.set(\"firstId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Queue second run",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.collectionVariables.set(\"secondId\", pm.response.json().id);",
+              "pm.collectionVariables.set(\"deadline\", String(Date.now() + 20000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Poll execution history",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const history = pm.response.json();",
+              "const first = history.find(r => r.id === pm.collectionVariables.get(\"firstId\"));",
+              "const second = history.find(r => r.id === pm.collectionVariables.get(\"secondId\"));",
+              "if (first && second && [first, second].some(r => [\"QUEUED\", \"RUNNING\"].includes(r.status)) && Date.now() < Number(pm.collectionVariables.get(\"deadline\"))) {",
+              "  pm.execution.setNextRequest(\"Poll execution history\");",
+              "} else {",
+              "  pm.test(\"Both runs and all six tasks succeeded\", () => { pm.expect([first.status, second.status]).to.eql([\"SUCCEEDED\", \"SUCCEEDED\"]); pm.expect([...first.tasks, ...second.tasks].map(t => t.status)).to.eql(Array(6).fill(\"SUCCEEDED\")); });",
+              "  pm.test(\"Independent tasks overlapped and a waiting task reused a slot\", () => { const [short, long, extra] = first.tasks; pm.expect(short.startedAt).to.eql(long.startedAt); pm.expect(extra.startedAt).to.be.at.least(short.endedAt); pm.expect(extra.startedAt).to.be.below(long.endedAt); });",
+              "  pm.test(\"Runs overlapped and at most two tasks ran at once\", () => { pm.expect(second.startedAt).to.be.below(first.endedAt); const tasks = [...first.tasks, ...second.tasks]; const peak = Math.max(...tasks.map(({startedAt}) => tasks.filter(t => t.startedAt <= startedAt && startedAt < t.endedAt).length)); pm.expect(peak).to.eql(2); });",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

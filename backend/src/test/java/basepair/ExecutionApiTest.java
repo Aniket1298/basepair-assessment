@@ -106,7 +106,7 @@ class ExecutionApiTest {
                 new TaskSpec("test", "Test", List.of("build"), 0.5, false),
                 new TaskSpec("build", "Build", List.of(), 1.0, false))));
         Execution run = service.queueExecution(ordered.id());
-        ExecutionScheduler scheduler = new ExecutionScheduler(repository);
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2);
         long start = run.queuedAt;
 
         scheduler.advance(start);
@@ -117,12 +117,11 @@ class ExecutionApiTest {
                 .andExpect(jsonPath("$.tasks[1].status").value("RUNNING"));
 
         scheduler.advance(start + 1000);
-        scheduler.advance(start + 1100);
-        scheduler.advance(start + 1600);
+        scheduler.advance(start + 1500);
         mvc.perform(get("/api/executions/{id}", run.id))
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"))
-                .andExpect(jsonPath("$.endedAt").value(start + 1600))
-                .andExpect(jsonPath("$.tasks[0].startedAt").value(start + 1100))
+                .andExpect(jsonPath("$.endedAt").value(start + 1500))
+                .andExpect(jsonPath("$.tasks[0].startedAt").value(start + 1000))
                 .andExpect(jsonPath("$.tasks[0].durationMs").value(500.0))
                 .andExpect(jsonPath("$.tasks[1].endedAt").value(start + 1000));
         assertTrue(repository.active().isEmpty());
@@ -136,7 +135,7 @@ class ExecutionApiTest {
                 new TaskSpec("first", "First", List.of(), 0.0, true),
                 new TaskSpec("independent", "Independent", List.of(), 0.0, false))));
         Execution run = service.queueExecution(branching.id());
-        ExecutionScheduler scheduler = new ExecutionScheduler(repository);
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2);
         long start = run.queuedAt;
         scheduler.advance(start);
         scheduler.advance(start + 100);
@@ -149,6 +148,41 @@ class ExecutionApiTest {
                 saved.tasks.stream().map(task -> task.status).toList());
         assertEquals("Simulated task failure", saved.tasks.get(2).error);
         assertNull(saved.tasks.getFirst().startedAt);
+    }
+
+    @Test
+    void concurrencyLimitAppliesAcrossRunsAndFreedSlotsAreReused() {
+        Pipeline parallel = service.createPipeline(new PipelineInput("Parallel", null, List.of(
+                new TaskSpec("short", "Short", List.of(), 0.5, false),
+                new TaskSpec("long", "Long", List.of(), 1.0, false))));
+        Execution first = service.queueExecution(parallel.id());
+        Execution second = service.queueExecution(parallel.id());
+        db.update("UPDATE executions SET queued_at=1 WHERE id=?", first.id);
+        db.update("UPDATE executions SET queued_at=2 WHERE id=?", second.id);
+        ExecutionScheduler scheduler = new ExecutionScheduler(repository, 2);
+        long start = second.queuedAt;
+
+        scheduler.advance(start);
+        Execution firstSnapshot = repository.execution(first.id).orElseThrow();
+        assertEquals(List.of(Status.RUNNING, Status.RUNNING), taskStatuses(firstSnapshot));
+        assertEquals(start, firstSnapshot.tasks.get(0).startedAt);
+        assertEquals(start, firstSnapshot.tasks.get(1).startedAt);
+        assertEquals(Status.QUEUED, repository.execution(second.id).orElseThrow().status);
+
+        scheduler.advance(start + 500);
+        assertEquals(List.of(Status.SUCCEEDED, Status.RUNNING),
+                taskStatuses(repository.execution(first.id).orElseThrow()));
+        assertEquals(List.of(Status.RUNNING, Status.PENDING),
+                taskStatuses(repository.execution(second.id).orElseThrow()));
+
+        scheduler.advance(start + 1000);
+        assertEquals(Status.SUCCEEDED, repository.execution(first.id).orElseThrow().status);
+        assertEquals(List.of(Status.SUCCEEDED, Status.RUNNING),
+                taskStatuses(repository.execution(second.id).orElseThrow()));
+    }
+
+    private List<Status> taskStatuses(Execution run) {
+        return run.tasks.stream().map(task -> task.status).toList();
     }
 
     @Test
