@@ -1,0 +1,129 @@
+package basepair;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.util.List;
+
+import static basepair.Models.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:execution-api-tests;DB_CLOSE_DELAY=-1",
+        "spring.datasource.username=sa", "spring.datasource.password=",
+        "basepair.scheduler.enabled=false"
+})
+@AutoConfigureMockMvc
+class ExecutionApiTest {
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate db;
+    @Autowired ObjectMapper json;
+    @Autowired WorkflowService service;
+    @Autowired WorkflowRepository repository;
+    private Pipeline pipeline;
+
+    @BeforeEach
+    void setup() {
+        db.update("DELETE FROM executions");
+        db.update("DELETE FROM pipelines");
+        pipeline = service.createPipeline(new PipelineInput("Build", null, List.of(
+                new TaskSpec("build", "Build", List.of(), 1.0, false),
+                new TaskSpec("test", "Test", List.of("build"), 2.0, true))));
+    }
+
+    @Test
+    void queuesAndPersistsInitialTaskSnapshot() throws Exception {
+        Execution run = queue();
+        Execution persisted = repository.execution(run.id).orElseThrow();
+        assertEquals(Status.QUEUED, persisted.status);
+        assertEquals(pipeline.id(), persisted.pipelineId);
+        assertTrue(persisted.queuedAt > 0);
+        assertNull(persisted.startedAt);
+        assertNull(persisted.endedAt);
+        assertEquals(2, persisted.tasks.size());
+        for (TaskExecution task : persisted.tasks) {
+            assertEquals(Status.PENDING, task.status);
+            assertNull(task.startedAt);
+            assertNull(task.endedAt);
+            assertNull(task.error);
+        }
+        assertEquals(List.of("build"), persisted.tasks.get(1).deps);
+        assertEquals(2.0, persisted.tasks.get(1).duration);
+        assertTrue(persisted.tasks.get(1).fail);
+        mvc.perform(get("/api/executions/{id}", run.id))
+                .andExpect(status().isOk())
+                .andExpect(content().json(json.writeValueAsString(persisted)));
+        assertTrue(repository.active().stream().anyMatch(r -> r.id.equals(run.id)));
+    }
+
+    @Test
+    void repeatedQueueRequestsCreateIndependentRuns() throws Exception {
+        Execution first = queue();
+        Execution second = queue();
+        assertNotEquals(first.id, second.id);
+        first.tasks.getFirst().status = Status.FAILED;
+        repository.save(first);
+        assertEquals(Status.PENDING, repository.execution(second.id).orElseThrow().tasks.getFirst().status);
+        assertEquals(2, repository.executions(pipeline.id(), 50, 0).size());
+    }
+
+    @Test
+    void historyFiltersOrdersAndPaginatesRuns() throws Exception {
+        Execution older = queue();
+        Execution newer = queue();
+        // Explicit times avoid relying on wall-clock resolution for ordering.
+        db.update("UPDATE executions SET queued_at=1 WHERE id=?", older.id);
+        db.update("UPDATE executions SET queued_at=2 WHERE id=?", newer.id);
+        Pipeline other = service.createPipeline(new PipelineInput("Other", null, pipeline.tasks()));
+        service.queueExecution(other.id());
+        mvc.perform(get("/api/pipelines/{id}/executions", pipeline.id()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(newer.id));
+        mvc.perform(get("/api/pipelines/{id}/executions?limit=1&offset=1", pipeline.id()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(older.id));
+    }
+
+    @Test
+    void existingPipelineWithoutRunsHasEmptyHistory() throws Exception {
+        mvc.perform(get("/api/pipelines/{id}/executions", pipeline.id()))
+                .andExpect(status().isOk()).andExpect(content().json("[]"));
+    }
+
+    @Test
+    void unknownResourcesReturn404WithoutCreatingRuns() throws Exception {
+        mvc.perform(post("/api/pipelines/missing/executions"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.detail").value("Pipeline not found: missing"));
+        mvc.perform(get("/api/pipelines/missing/executions")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/executions/missing"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.detail").value("Execution not found: missing"));
+        assertTrue(repository.active().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"limit=0", "limit=201", "offset=-1", "limit=abc", "offset=2147483648"})
+    void rejectsInvalidPagination(String query) throws Exception {
+        mvc.perform(get("/api/pipelines/" + pipeline.id() + "/executions?" + query))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.detail").isNotEmpty());
+    }
+
+    private Execution queue() throws Exception {
+        var result = mvc.perform(post("/api/pipelines/{id}/executions", pipeline.id()))
+                .andExpect(status().isAccepted()).andExpect(header().exists("Location"))
+                .andExpect(jsonPath("$.status").value("QUEUED"))
+                .andReturn();
+        Execution run = json.readValue(result.getResponse().getContentAsString(), Execution.class);
+        assertEquals("/api/executions/" + run.id, result.getResponse().getHeader("Location"));
+        return run;
+    }
+}

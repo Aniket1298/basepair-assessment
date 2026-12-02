@@ -1,0 +1,264 @@
+{
+  "info": {
+    "name": "Basepair - Execution API",
+    "description": "Run in order against the backend with task scheduling disabled. Each run creates one demo pipeline and two executions. The default port is for the isolated local test instance.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:18080"
+    }
+  ],
+  "item": [
+    {
+      "name": "Create test pipeline",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/pipelines",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Postman execution demo\",\n  \"tasks\": [\n    {\n      \"id\": \"build\",\n      \"name\": \"Build\",\n      \"deps\": [],\n      \"duration\": 1\n    },\n    {\n      \"id\": \"test\",\n      \"name\": \"Test\",\n      \"deps\": [\n        \"build\"\n      ],\n      \"duration\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "pm.test(\"Create test pipeline response\", () => {",
+              "  const p = pm.response.json();",
+              "  pm.expect(p.id).to.be.a(\"string\").and.not.empty;",
+              "  pm.collectionVariables.set(\"pipelineId\", p.id);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Get empty execution history",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Get empty execution history response\", () => {",
+              "  pm.expect(pm.response.json()).to.eql([]);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Queue execution",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.test(\"Queue execution response\", () => {",
+              "  const r = pm.response.json();",
+              "  pm.expect(r.pipelineId).to.eql(pm.collectionVariables.get(\"pipelineId\"));",
+              "  pm.expect(r.status).to.eql(\"QUEUED\");",
+              "  pm.expect(r.tasks.map(t => t.status)).to.eql([\"PENDING\", \"PENDING\"]);",
+              "  pm.expect(r.tasks[1].deps).to.eql([\"build\"]);",
+              "  pm.expect(pm.response.headers.get(\"Location\")).to.eql(\"/api/executions/\" + r.id);",
+              "  pm.collectionVariables.set(\"runId\", r.id);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Get execution details",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/executions/{{runId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Get execution details response\", () => {",
+              "  const r = pm.response.json();",
+              "  pm.expect(r.id).to.eql(pm.collectionVariables.get(\"runId\"));",
+              "  pm.expect(r.status).to.eql(\"QUEUED\");",
+              "  pm.expect(r.startedAt).to.eql(null);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Queue a second execution",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.test(\"Queue a second execution response\", () => {",
+              "  const r = pm.response.json();",
+              "  pm.expect(r.id).to.be.a(\"string\").and.not.equal(pm.collectionVariables.get(\"runId\"));",
+              "  pm.collectionVariables.set(\"secondRunId\", r.id);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List both executions",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"List both executions response\", () => {",
+              "  pm.expect(pm.response.json().map(r => r.id)).to.have.members([pm.collectionVariables.get(\"runId\"), pm.collectionVariables.get(\"secondRunId\")]);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Paginate execution history",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions?limit=1&offset=1"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Paginate execution history response\", () => {",
+              "  const r = pm.response.json();",
+              "  pm.expect(r).to.have.lengthOf(1);",
+              "  pm.expect([pm.collectionVariables.get(\"runId\"), pm.collectionVariables.get(\"secondRunId\")]).to.include(r[0].id);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reject invalid page size",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions?limit=0"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+              "pm.test(\"Reject invalid page size response\", () => {",
+              "  pm.expect(pm.response.json().detail).to.include(\"limit\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reject missing pipeline",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines/missing/executions"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));",
+              "pm.test(\"Reject missing pipeline response\", () => {",
+              "  pm.expect(pm.response.json().detail).to.include(\"Pipeline not found\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reject missing execution",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/executions/missing"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));",
+              "pm.test(\"Reject missing execution response\", () => {",
+              "  pm.expect(pm.response.json().detail).to.include(\"Execution not found\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
