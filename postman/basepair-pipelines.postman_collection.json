@@ -1,0 +1,264 @@
+{
+  "info": {
+    "name": "Basepair - Pipeline API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Run in order against the local Spring Boot backend. Each collection run creates one demo pipeline. Invalid requests must not create records."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Create valid pipeline",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/pipelines",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Postman demo pipeline\",\n  \"description\": \"Two dependent delay tasks\",\n  \"tasks\": [\n    {\n      \"id\": \"build\",\n      \"name\": \"build\",\n      \"deps\": [],\n      \"duration\": 1\n    },\n    {\n      \"id\": \"test\",\n      \"name\": \"test\",\n      \"deps\": [\n        \"build\"\n      ],\n      \"duration\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+              "const created = pm.response.json();",
+              "pm.test(\"Pipeline has an ID and preserves dependencies\", () => { pm.expect(created.id).to.be.a(\"string\").and.not.empty; pm.expect(created.tasks[1].deps).to.eql([\"build\"]); });",
+              "pm.collectionVariables.set(\"createdPipelineId\", created.id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - List pipelines",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const pipelines = pm.response.json();",
+              "pm.test(\"Returns an array\", () => pm.expect(pipelines).to.be.an(\"array\"));",
+              "pm.test(\"Created pipeline is persisted\", () => pm.expect(pipelines.some(p => p.id === pm.collectionVariables.get(\"createdPipelineId\"))).to.eql(true));",
+              "pm.collectionVariables.set(\"pipelineCount\", pipelines.length);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Reject duplicate IDs",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/pipelines",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Invalid pipeline\",\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"name\": \"a\",\n      \"deps\": [],\n      \"duration\": 1\n    },\n    {\n      \"id\": \"a\",\n      \"name\": \"a\",\n      \"deps\": [],\n      \"duration\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+              "pm.test(\"Explains validation error\", () => pm.expect(pm.response.json().detail).to.include(\"Duplicate task ID\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Reject unknown dependency",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/pipelines",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Invalid pipeline\",\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"name\": \"a\",\n      \"deps\": [\n        \"missing\"\n      ],\n      \"duration\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+              "pm.test(\"Explains validation error\", () => pm.expect(pm.response.json().detail).to.include(\"unknown task\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Reject dependency cycle",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/pipelines",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Invalid pipeline\",\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"name\": \"a\",\n      \"deps\": [\n        \"b\"\n      ],\n      \"duration\": 1\n    },\n    {\n      \"id\": \"b\",\n      \"name\": \"b\",\n      \"deps\": [\n        \"a\"\n      ],\n      \"duration\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+              "pm.test(\"Explains validation error\", () => pm.expect(pm.response.json().detail).to.include(\"Dependency cycle\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Reject self dependency",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/pipelines",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Invalid pipeline\",\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"name\": \"a\",\n      \"deps\": [\n        \"a\"\n      ],\n      \"duration\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+              "pm.test(\"Explains validation error\", () => pm.expect(pm.response.json().detail).to.include(\"cannot depend on itself\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - Reject empty tasks",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/pipelines",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Invalid pipeline\",\n  \"tasks\": []\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+              "pm.test(\"Explains validation error\", () => pm.expect(pm.response.json().detail).to.include(\"tasks\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 - Verify invalid requests saved nothing",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/pipelines"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Pipeline count is unchanged\", () => pm.expect(pm.response.json().length).to.eql(Number(pm.collectionVariables.get(\"pipelineCount\"))));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
