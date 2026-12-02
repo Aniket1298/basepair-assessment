@@ -7,3 +7,6 @@
 # Frontend dependencies and build output
 /frontend/node_modules/
 /frontend/dist/
+
+# Local IDE settings
+/backend/.idea/

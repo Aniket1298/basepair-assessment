@@ -1,3 +1,7 @@
+# Workflow Pipeline Runner
+
+Define pipelines, run tasks in dependency order, and monitor their progress in the browser.
+
 ## Run locally
 
 Install a JDK (21+), Maven, and Node.js (22.12+), with `java`, `mvn`, `node`, and `npm` on your PATH. Set `JAVA_HOME` to your JDK if Maven needs it. The first startup needs access to the npm and Maven registries.
@@ -32,7 +36,3 @@ An **HTTP GET** task uses a public HTTP or HTTPS URL and succeeds on HTTP 200. O
 - **Scheduling.** A single scheduler validates dependency order against persisted task state and enforces a global concurrency limit. A failed task skips dependent tasks and leaves independent tasks eligible. On restart, interrupted tasks fail and queued work can proceed. The scheduler is designed for one application instance.
 - **Live updates.** The dashboard polls known active runs once per second and stops polling completed runs. This keeps deployment simple at the cost of periodic requests and a short display delay. The dashboard shows the latest run per pipeline. The API also exposes paginated run history.
 - **HTTP destinations.** The HTTP client connects only to permitted public IPv4 destinations on standard web ports and leaves redirects disabled. This limits the scope of calls the runner can make.
-
-## Tests
-
-Run the backend tests from the repository root with `mvn -f backend/pom.xml test`. The startup command verifies that the Vue production build compiles. The `postman/` directory also contains collections for pipeline validation, execution, scheduling, concurrency, and restart recovery. Those collections use the local test ports configured in their `baseUrl` variables.
