@@ -26,3 +26,9 @@ export async function latestExecution(pipelineId) {
   const runs = await requestJson(`/api/pipelines/${encodeURIComponent(pipelineId)}/executions?limit=1`)
   return runs[0] ?? null
 }
+
+export function queueExecution(pipelineId) {
+  return requestJson(`/api/pipelines/${encodeURIComponent(pipelineId)}/executions`, {
+    method: 'POST',
+  })
+}

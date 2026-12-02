@@ -1,12 +1,13 @@
 <script setup>
-import { onMounted, ref } from 'vue'
-import { latestExecution, listPipelines } from './api.js'
+import { onMounted, reactive, ref } from 'vue'
+import { latestExecution, listPipelines, queueExecution } from './api.js'
 import PipelineForm from './PipelineForm.vue'
 
 const pipelines = ref([])
 const loading = ref(true)
 const loadFailed = ref(false)
 const showForm = ref(false)
+const submissions = reactive(new Map())
 let latestLoad = 0
 const statusLabels = {
   QUEUED: 'Queued',
@@ -42,6 +43,28 @@ function pipelineCreated() {
   loadPipelines()
 }
 
+async function runPipeline(pipeline) {
+  const { id } = pipeline
+  if (submissions.get(id)?.pending) return
+  submissions.set(id, { pending: true })
+  try {
+    const run = await queueExecution(id)
+    const row = pipelines.value.find(item => item.id === id)
+    if (row) row.status = run.status
+    submissions.set(id, { pending: true, message: 'Run queued.' })
+    await loadPipelines()
+  } catch (failure) {
+    submissions.set(id, {
+      pending: false,
+      error: failure instanceof TypeError
+        ? 'Couldn’t confirm the run. Refresh to check its status.'
+        : failure.message,
+    })
+  } finally {
+    submissions.get(id).pending = false
+  }
+}
+
 onMounted(loadPipelines)
 </script>
 
@@ -62,21 +85,33 @@ onMounted(loadPipelines)
     </div>
 
     <PipelineForm v-if="showForm" @created="pipelineCreated" @cancel="showForm = false" />
-    <p v-if="loading" class="panel" role="status">Loading pipelines…</p>
+    <p v-if="loading && !pipelines.length" class="panel" role="status">Loading pipelines…</p>
     <p v-else-if="loadFailed" class="panel" role="alert">
       Couldn’t load pipelines. Check that the backend is running, then select Refresh.
     </p>
     <p v-else-if="!pipelines.length" class="panel">No pipelines yet.</p>
-    <ul v-else class="pipeline-list" aria-label="Saved pipelines">
+    <ul v-if="pipelines.length" class="pipeline-list" aria-label="Saved pipelines">
       <li v-for="pipeline in pipelines" :key="pipeline.id" class="pipeline">
         <div>
           <h2>{{ pipeline.name }}</h2>
           <p v-if="pipeline.description">{{ pipeline.description }}</p>
           <small>{{ pipeline.tasks.length }} {{ pipeline.tasks.length === 1 ? 'task' : 'tasks' }}</small>
         </div>
-        <span class="status" :data-status="pipeline.status">
-          {{ statusLabels[pipeline.status] ?? (pipeline.status === 'NEVER_RUN' ? 'Never run' : 'Status unavailable') }}
-        </span>
+        <div class="run-actions">
+          <span class="status" :data-status="pipeline.status">
+            {{ statusLabels[pipeline.status] ?? (pipeline.status === 'NEVER_RUN' ? 'Never run' : 'Status unavailable') }}
+          </span>
+          <button type="button" :aria-label="`Run pipeline: ${pipeline.name}`"
+            :disabled="submissions.get(pipeline.id)?.pending" @click="runPipeline(pipeline)">
+            {{ submissions.get(pipeline.id)?.pending ? 'Queueing…' : 'Run pipeline' }}
+          </button>
+        </div>
+        <p v-if="submissions.get(pipeline.id)?.error" class="run-feedback run-error" role="alert">
+          {{ submissions.get(pipeline.id).error }}
+        </p>
+        <p v-else-if="submissions.get(pipeline.id)?.message" class="run-feedback" role="status">
+          {{ submissions.get(pipeline.id).message }}
+        </p>
       </li>
     </ul>
   </main>
@@ -94,7 +129,9 @@ body { margin: 0; }
 .brand { font-size: 1.125rem; font-weight: 700; }
 .workspace { max-width: 58rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
 .heading, .pipeline { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
-.heading-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.heading-actions, .run-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.run-feedback { flex-basis: 100%; margin: 0; }
+.run-error { color: #862a25; }
 h1 { margin: 0; font-size: 2rem; }
 h2 { margin: 0; font-size: 1.125rem; }
 p { margin: 0.4rem 0; }
