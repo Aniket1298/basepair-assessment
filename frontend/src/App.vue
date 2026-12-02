@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { latestExecution, listPipelines, queueExecution } from './api.js'
 import PipelineForm from './PipelineForm.vue'
 import RunDetails from './RunDetails.vue'
@@ -9,8 +9,11 @@ const loading = ref(true)
 const loadFailed = ref(false)
 const showForm = ref(false)
 const submissions = reactive(new Map())
-const expandedPipeline = ref(null)
+const expandedPipelines = reactive(new Set())
 let latestLoad = 0
+let pollTimer
+let polling = false
+let disposed = false
 const statusLabels = {
   PENDING: 'Pending',
   QUEUED: 'Queued',
@@ -53,6 +56,7 @@ async function runPipeline(pipeline) {
   submissions.set(id, { pending: true })
   try {
     const run = await queueExecution(id)
+    expandedPipelines.add(id)
     const row = pipelines.value.find(item => item.id === id)
     if (row) {
       row.status = run.status
@@ -72,7 +76,38 @@ async function runPipeline(pipeline) {
   }
 }
 
-onMounted(loadPipelines)
+async function refreshActiveRuns() {
+  if (loading.value || polling) return
+  const active = pipelines.value
+    .filter(({ status }) => status === 'QUEUED' || status === 'RUNNING')
+    .map(row => ({ row, snapshot: row.latestRun }))
+  if (!active.length) return
+
+  polling = true
+  const load = latestLoad
+  try {
+    await Promise.allSettled(active.map(async ({ row, snapshot }) => {
+      const run = await latestExecution(row.id)
+      // A manual refresh or a newer queue response can supersede this poll.
+      if (!disposed && load === latestLoad && row.latestRun === snapshot && run) {
+        row.latestRun = run
+        row.status = run.status
+      }
+    }))
+  } finally {
+    polling = false
+  }
+}
+
+onMounted(() => {
+  loadPipelines()
+  pollTimer = window.setInterval(refreshActiveRuns, 1000)
+})
+
+onUnmounted(() => {
+  disposed = true
+  window.clearInterval(pollTimer)
+})
 </script>
 
 <template>
@@ -113,9 +148,9 @@ onMounted(loadPipelines)
             {{ submissions.get(pipeline.id)?.pending ? 'Queueing…' : 'Run pipeline' }}
           </button>
           <button v-if="pipeline.latestRun" type="button"
-            :aria-expanded="expandedPipeline === pipeline.id"
-            @click="expandedPipeline = expandedPipeline === pipeline.id ? null : pipeline.id">
-            {{ expandedPipeline === pipeline.id ? 'Hide run details' : 'View latest run' }}
+            :aria-expanded="expandedPipelines.has(pipeline.id)"
+            @click="expandedPipelines.has(pipeline.id) ? expandedPipelines.delete(pipeline.id) : expandedPipelines.add(pipeline.id)">
+            {{ expandedPipelines.has(pipeline.id) ? 'Hide run details' : 'View latest run' }}
           </button>
         </div>
         <p v-if="submissions.get(pipeline.id)?.error" class="run-feedback run-error" role="alert">
@@ -124,7 +159,7 @@ onMounted(loadPipelines)
         <p v-else-if="submissions.get(pipeline.id)?.message" class="run-feedback" role="status">
           {{ submissions.get(pipeline.id).message }}
         </p>
-        <RunDetails v-if="expandedPipeline === pipeline.id && pipeline.latestRun"
+        <RunDetails v-if="expandedPipelines.has(pipeline.id) && pipeline.latestRun"
           :run="pipeline.latestRun" :status-labels="statusLabels" />
       </li>
     </ul>
@@ -155,6 +190,7 @@ button:disabled { opacity: 0.65; cursor: default; }
 .panel, .pipeline { background: #fff; border: 1px solid #d5dfd9; border-radius: 0.75rem; padding: 1rem 1.25rem; overflow-wrap: anywhere; }
 .panel, .pipeline-list { margin: 1.5rem 0 0; }
 .pipeline-list { list-style: none; padding: 0; display: grid; gap: 0.75rem; }
+.pipeline { min-width: 0; }
 .status { background: #edf0ee; color: #35463f; border-radius: 999px; padding: 0.25rem 0.7rem; font-size: 0.875rem; font-weight: 600; }
 .status[data-status="RUNNING"] { background: #e1edff; color: #234a82; }
 .status[data-status="SUCCEEDED"] { background: #dff3e6; color: #21583a; }
