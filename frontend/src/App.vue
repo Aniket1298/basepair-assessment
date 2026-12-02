@@ -2,14 +2,17 @@
 import { onMounted, reactive, ref } from 'vue'
 import { latestExecution, listPipelines, queueExecution } from './api.js'
 import PipelineForm from './PipelineForm.vue'
+import RunDetails from './RunDetails.vue'
 
 const pipelines = ref([])
 const loading = ref(true)
 const loadFailed = ref(false)
 const showForm = ref(false)
 const submissions = reactive(new Map())
+const expandedPipeline = ref(null)
 let latestLoad = 0
 const statusLabels = {
+  PENDING: 'Pending',
   QUEUED: 'Queued',
   RUNNING: 'Running',
   SUCCEEDED: 'Succeeded',
@@ -27,6 +30,7 @@ async function loadPipelines() {
     if (load !== latestLoad) return
     pipelines.value = definitions.map((pipeline, index) => ({
       ...pipeline,
+      latestRun: runs[index].status === 'fulfilled' ? runs[index].value : null,
       status: runs[index].status === 'fulfilled'
         ? runs[index].value?.status ?? 'NEVER_RUN'
         : 'UNAVAILABLE',
@@ -50,7 +54,10 @@ async function runPipeline(pipeline) {
   try {
     const run = await queueExecution(id)
     const row = pipelines.value.find(item => item.id === id)
-    if (row) row.status = run.status
+    if (row) {
+      row.status = run.status
+      row.latestRun = run
+    }
     submissions.set(id, { pending: true, message: 'Run queued.' })
     await loadPipelines()
   } catch (failure) {
@@ -105,6 +112,11 @@ onMounted(loadPipelines)
             :disabled="submissions.get(pipeline.id)?.pending" @click="runPipeline(pipeline)">
             {{ submissions.get(pipeline.id)?.pending ? 'Queueing…' : 'Run pipeline' }}
           </button>
+          <button v-if="pipeline.latestRun" type="button"
+            :aria-expanded="expandedPipeline === pipeline.id"
+            @click="expandedPipeline = expandedPipeline === pipeline.id ? null : pipeline.id">
+            {{ expandedPipeline === pipeline.id ? 'Hide run details' : 'View latest run' }}
+          </button>
         </div>
         <p v-if="submissions.get(pipeline.id)?.error" class="run-feedback run-error" role="alert">
           {{ submissions.get(pipeline.id).error }}
@@ -112,6 +124,8 @@ onMounted(loadPipelines)
         <p v-else-if="submissions.get(pipeline.id)?.message" class="run-feedback" role="status">
           {{ submissions.get(pipeline.id).message }}
         </p>
+        <RunDetails v-if="expandedPipeline === pipeline.id && pipeline.latestRun"
+          :run="pipeline.latestRun" :status-labels="statusLabels" />
       </li>
     </ul>
   </main>
