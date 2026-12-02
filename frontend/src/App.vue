@@ -121,7 +121,7 @@ onUnmounted(() => {
         <p>See the latest execution status for each pipeline.</p>
       </div>
       <div class="heading-actions">
-        <button v-if="!showForm" type="button" @click="showForm = true">Create pipeline</button>
+        <button v-if="!showForm" type="button" class="create-action" @click="showForm = true">Create pipeline</button>
         <button type="button" :disabled="loading" @click="loadPipelines">Refresh</button>
       </div>
     </div>
@@ -134,7 +134,7 @@ onUnmounted(() => {
     <p v-else-if="!pipelines.length" class="panel">No pipelines yet.</p>
     <ul v-if="pipelines.length" class="pipeline-list" aria-label="Saved pipelines">
       <li v-for="pipeline in pipelines" :key="pipeline.id" class="pipeline">
-        <div>
+        <div class="pipeline-title">
           <h2>{{ pipeline.name }}</h2>
           <p v-if="pipeline.description">{{ pipeline.description }}</p>
           <small>{{ pipeline.tasks.length }} {{ pipeline.tasks.length === 1 ? 'task' : 'tasks' }}</small>
@@ -143,11 +143,11 @@ onUnmounted(() => {
           <span class="status" :data-status="pipeline.status">
             {{ statusLabels[pipeline.status] ?? (pipeline.status === 'NEVER_RUN' ? 'Never run' : 'Status unavailable') }}
           </span>
-          <button type="button" :aria-label="`Run pipeline: ${pipeline.name}`"
+          <button type="button" class="run-action" :aria-label="`Run pipeline: ${pipeline.name}`"
             :disabled="submissions.get(pipeline.id)?.pending" @click="runPipeline(pipeline)">
             {{ submissions.get(pipeline.id)?.pending ? 'Queueing…' : 'Run pipeline' }}
           </button>
-          <button v-if="pipeline.latestRun" type="button"
+          <button v-if="pipeline.latestRun" type="button" class="details-action"
             :aria-expanded="expandedPipelines.has(pipeline.id)"
             @click="expandedPipelines.has(pipeline.id) ? expandedPipelines.delete(pipeline.id) : expandedPipelines.add(pipeline.id)">
             {{ expandedPipelines.has(pipeline.id) ? 'Hide run details' : 'View latest run' }}
@@ -169,29 +169,41 @@ onUnmounted(() => {
 <style>
 :root {
   font-family: system-ui, sans-serif;
-  color: #18251f;
-  background: #f3f6f4;
+  color: #192b24;
+  background: #f4f7f5;
+  --ink-muted: #52665c;
+  --border: #dbe5df;
+  --accent: #21634d;
 }
 
 body { margin: 0; }
 .topbar { background: #173b31; color: #fff; padding: 1rem max(1.25rem, calc((100% - 58rem) / 2)); }
 .brand { font-size: 1.125rem; font-weight: 700; }
-.workspace { max-width: 58rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
+.workspace { max-width: 64rem; margin: 0 auto; padding: clamp(1.5rem, 5vw, 3rem) 1.25rem; }
+.topbar { padding-inline: max(1.25rem, calc((100% - 64rem) / 2)); }
 .heading, .pipeline { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .heading-actions, .run-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
 .run-feedback { flex-basis: 100%; margin: 0; }
 .run-error { color: #862a25; }
-h1 { margin: 0; font-size: 2rem; }
+h1 { margin: 0; font-size: clamp(1.75rem, 4vw, 2.4rem); letter-spacing: -0.035em; }
 h2 { margin: 0; font-size: 1.125rem; }
 p { margin: 0.4rem 0; }
-small, .heading p { color: #4d6158; }
-button { font: inherit; background: #fff; color: inherit; border: 1px solid #8b9e94; border-radius: 0.5rem; padding: 0.5rem 0.9rem; cursor: pointer; }
+small, .heading p { color: var(--ink-muted); }
+button { font: inherit; background: #fff; color: inherit; border: 1px solid #abbcb2; border-radius: 0.55rem; padding: 0.5rem 0.9rem; cursor: pointer; }
+button:not(:disabled):hover { background: #edf4ef; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.create-action { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+.create-action:not(:disabled):hover { background: #194e3d; }
+.run-action { background: #eaf4ee; color: #1b543e; border-color: #b8d5c4; font-weight: 600; }
+.details-action[aria-expanded="true"] { background: #f0f5f2; }
 button:disabled { opacity: 0.65; cursor: default; }
-.panel, .pipeline { background: #fff; border: 1px solid #d5dfd9; border-radius: 0.75rem; padding: 1rem 1.25rem; overflow-wrap: anywhere; }
+.panel, .pipeline { background: #fff; border: 1px solid var(--border); border-radius: 0.85rem; padding: 1rem 1.25rem; overflow-wrap: anywhere; box-shadow: 0 2px 5px #192b2408; }
 .panel, .pipeline-list { margin: 1.5rem 0 0; }
 .pipeline-list { list-style: none; padding: 0; display: grid; gap: 0.75rem; }
 .pipeline { min-width: 0; }
-.status { background: #edf0ee; color: #35463f; border-radius: 999px; padding: 0.25rem 0.7rem; font-size: 0.875rem; font-weight: 600; }
+.pipeline-title { min-width: 0; }
+.status { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; background: #edf0ee; color: #35463f; border-radius: 999px; padding: 0.3rem 0.65rem; font-size: 0.8125rem; line-height: 1.2; font-weight: 600; }
+.status::before { content: ""; flex: 0 0 0.4rem; height: 0.4rem; border-radius: 50%; background: currentColor; }
 .status[data-status="RUNNING"] { background: #e1edff; color: #234a82; }
 .status[data-status="SUCCEEDED"] { background: #dff3e6; color: #21583a; }
 .status[data-status="FAILED"] { background: #fbe8e7; color: #862a25; }
