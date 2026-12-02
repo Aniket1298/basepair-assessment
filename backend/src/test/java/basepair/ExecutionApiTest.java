@@ -181,6 +181,44 @@ class ExecutionApiTest {
                 taskStatuses(repository.execution(second.id).orElseThrow()));
     }
 
+    @Test
+    void restartFailsInterruptedTasksAndPreservesWorkThatCanStillRun() {
+        Pipeline branching = service.createPipeline(new PipelineInput("Recover", null, List.of(
+                new TaskSpec("complete", "Complete", List.of(), 0.0, false),
+                new TaskSpec("interrupted", "Interrupted", List.of("complete"), 10.0, false),
+                new TaskSpec("independent", "Independent", List.of("complete"), 0.0, false),
+                new TaskSpec("blocked", "Blocked", List.of("interrupted"), 0.0, false))));
+        Execution run = service.queueExecution(branching.id());
+        ExecutionScheduler beforeRestart = new ExecutionScheduler(repository, 1);
+        long start = run.queuedAt;
+        beforeRestart.advance(start);
+        beforeRestart.advance(start + 100);
+        Pipeline standalone = service.createPipeline(new PipelineInput("Queued", null, List.of(
+                new TaskSpec("queued", "Queued", List.of(), 0.0, false))));
+        Execution queued = service.queueExecution(standalone.id());
+
+        ExecutionScheduler afterRestart = new ExecutionScheduler(repository, 2);
+        long recoveredAt = start + 1000;
+        afterRestart.recoverInterruptedTasks(recoveredAt);
+        afterRestart.recoverInterruptedTasks(recoveredAt + 100);
+        Execution recovered = repository.execution(run.id).orElseThrow();
+        assertEquals(Status.RUNNING, recovered.status);
+        assertEquals(List.of(Status.SUCCEEDED, Status.FAILED, Status.PENDING, Status.SKIPPED),
+                taskStatuses(recovered));
+        assertEquals(recoveredAt, recovered.tasks.get(1).endedAt);
+        assertNull(recovered.tasks.get(1).durationMs);
+        assertEquals("Task interrupted by application restart", recovered.tasks.get(1).error);
+        assertEquals(Status.QUEUED, repository.execution(queued.id).orElseThrow().status);
+
+        afterRestart.advance(recoveredAt + 200);
+        afterRestart.advance(recoveredAt + 300);
+        Execution finished = repository.execution(run.id).orElseThrow();
+        assertEquals(Status.FAILED, finished.status);
+        assertEquals(Status.SUCCEEDED, finished.tasks.get(2).status);
+        assertEquals(Status.SUCCEEDED, repository.execution(queued.id).orElseThrow().status);
+        assertTrue(repository.active().isEmpty());
+    }
+
     private List<Status> taskStatuses(Execution run) {
         return run.tasks.stream().map(task -> task.status).toList();
     }

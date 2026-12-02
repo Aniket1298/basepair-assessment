@@ -1,5 +1,6 @@
 package basepair;
 
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,6 +25,29 @@ public class ExecutionScheduler {
         }
         this.repository = repository;
         this.concurrency = concurrency;
+    }
+
+    @PostConstruct
+    void recoverOnStartup() {
+        recoverInterruptedTasks(System.currentTimeMillis());
+    }
+
+    void recoverInterruptedTasks(long now) {
+        for (Execution run : repository.active()) {
+            boolean interrupted = false;
+            for (TaskExecution task : run.tasks) {
+                if (task.status == Status.RUNNING) {
+                    task.status = Status.FAILED;
+                    task.endedAt = task.startedAt == null ? now : Math.max(task.startedAt, now);
+                    task.durationMs = null; // The actual stop time is unknown.
+                    task.error = "Task interrupted by application restart";
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                persistTaskChanges(run, now);
+            }
+        }
     }
 
     @Scheduled(fixedDelay = 100)
@@ -69,6 +93,10 @@ public class ExecutionScheduler {
         if (!changed) {
             return;
         }
+        persistTaskChanges(run, now);
+    }
+
+    private void persistTaskChanges(Execution run, long now) {
         skipBlockedTasks(run);
         if (run.tasks.stream().allMatch(task -> task.status.terminal())) {
             run.status = run.tasks.stream().allMatch(task -> task.status == Status.SUCCEEDED)

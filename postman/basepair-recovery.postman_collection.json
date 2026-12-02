@@ -1,0 +1,72 @@
+{
+  "info": {
+    "name": "Basepair - Restart Recovery",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:18083"
+    }
+  ],
+  "item": [
+    {
+      "name": "Find recovery fixtures",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/pipelines"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const pipelines = pm.response.json();",
+              "pm.collectionVariables.set('pipelineId', pipelines.find(p => p.name === 'Postman restart interrupted').id);",
+              "pm.collectionVariables.set('queuedId', pipelines.find(p => p.name === 'Postman restart queued').id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Read recovered run",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/pipelines/{{pipelineId}}/executions"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const r = pm.response.json().find(r => r.tasks.some(t => t.id === 'interrupted'));",
+              "pm.test('Interrupted run failed with preserved and resumed work', () => { pm.expect(r.status).to.eql('FAILED'); pm.expect(r.tasks.map(t => t.status)).to.eql(['SUCCEEDED','FAILED','SKIPPED','SUCCEEDED']); });",
+              "pm.test('Interruption reason and detection time were saved', () => { const t = r.tasks[1]; pm.expect(t.error).to.include('application restart'); pm.expect(t.endedAt).to.be.at.least(t.startedAt); pm.expect(t.durationMs).to.eql(null); pm.expect(r.tasks[2].startedAt).to.eql(null); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Read previously queued run",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/pipelines/{{queuedId}}/executions"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Queued work resumed and succeeded', () => { const [r] = pm.response.json(); pm.expect(r.status).to.eql('SUCCEEDED'); pm.expect(r.tasks[0].status).to.eql('SUCCEEDED'); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
